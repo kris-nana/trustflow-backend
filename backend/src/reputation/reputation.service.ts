@@ -168,6 +168,14 @@ export class ReputationService {
     return (await this.store.findAll()).length;
   }
 
+  /**
+   * #886 investigated: there is no nightly per-wallet recalculation sweep anywhere in this
+   * codebase, serial or otherwise. There never has been one (checked history) and the class
+   * doc comment above explains why one isn't needed — scores update O(1) per event, and decay
+   * is computed losslessly straight from `lastUpdatedAt` to "now" on read, with no replay of
+   * event history. `findAll()` below is the only place every wallet's record is read at once
+   * (for the leaderboard/count), and it's a single batched `MGET`, not a per-wallet loop.
+   */
   async getLeaderboard(
     limit: number = REPUTATION_LEADERBOARD_DEFAULT_LIMIT,
   ): Promise<ReputationScoreView[]> {

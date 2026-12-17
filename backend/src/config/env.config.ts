@@ -70,11 +70,7 @@ const EnvSchema = z
     // JWT_SECRET is required in production but may fall back to a clearly-marked
     // test-only default in non-production environments so local dev/test can boot
     // without a real secret. Production without a secret must fail fast.
-    JWT_SECRET: z
-      .string()
-      .trim()
-      .min(1, 'JWT_SECRET must not be an empty string')
-      .optional(),
+    JWT_SECRET: z.string().trim().min(1, 'JWT_SECRET must not be an empty string').optional(),
     JWT_SECRET_PREVIOUS: z
       .string()
       .trim()
@@ -85,6 +81,13 @@ const EnvSchema = z
       .string()
       .optional()
       .describe('Comma-separated list of Stellar addresses with admin access'),
+    // #889: /metrics exposes internal operational detail (queue depths, per-route latency,
+    // error rates) and must not be reachable by an unauthenticated caller. Required in
+    // production; falls back to open access in development/test for local scraping.
+    METRICS_AUTH_TOKEN: z
+      .string()
+      .optional()
+      .describe('Bearer token required on GET /metrics; required in production'),
     // #991: base URL of the admin dashboard, used to build a direct per-escrow deep link
     // ({ADMIN_DASHBOARD_URL}/escrows/{contractEscrowId}) in reconciliation drift alerts, so
     // responders don't have to manually copy an escrow ID and navigate to it themselves.
@@ -131,6 +134,22 @@ const EnvSchema = z
       .positive()
       .default(5000)
       .describe('Timeout (ms) for Stellar endpoint health checks'),
+
+    // #890: dependency health-alert cadence. Alerts fire on a state transition
+    // (healthy→unhealthy, unhealthy→healthy) plus an infrequent reminder while a dependency
+    // stays down, instead of a fresh alert on every poll of the interval below.
+    HEALTH_ALERT_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .nonnegative()
+      .default(30_000)
+      .describe('How often dependency health is polled for alerting; 0 disables the monitor'),
+    HEALTH_ALERT_REMINDER_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(30 * 60 * 1000)
+      .describe('Minimum time between repeated alerts for a dependency that stays unhealthy'),
 
     // Soroban RPC protocol version compatibility range (#980). The RPC node's reported
     // `protocolVersion` (from `getNetwork()`) is checked against this range at startup and on
@@ -577,6 +596,29 @@ const EnvSchema = z
 
     if (secret && previousSecret && secret === previousSecret) {
       issue('JWT_SECRET_PREVIOUS', 'JWT_SECRET_PREVIOUS must differ from JWT_SECRET');
+    }
+
+    if (isProduction) {
+      const metricsToken = data.METRICS_AUTH_TOKEN;
+      if (!metricsToken || metricsToken.trim() === '') {
+        issue('METRICS_AUTH_TOKEN', 'METRICS_AUTH_TOKEN is required in production');
+      } else if (PLACEHOLDER_JWT_SECRETS.has(metricsToken.trim().toLowerCase())) {
+        issue(
+          'METRICS_AUTH_TOKEN',
+          'METRICS_AUTH_TOKEN must not be a placeholder value in production',
+        );
+      } else if (metricsToken.length < 16) {
+        issue(
+          'METRICS_AUTH_TOKEN',
+          'METRICS_AUTH_TOKEN must be at least 16 characters in production',
+        );
+      }
+    } else if (
+      data.METRICS_AUTH_TOKEN !== undefined &&
+      data.METRICS_AUTH_TOKEN !== '' &&
+      data.METRICS_AUTH_TOKEN.length < 16
+    ) {
+      issue('METRICS_AUTH_TOKEN', 'METRICS_AUTH_TOKEN must be at least 16 characters for security');
     }
 
     // Apply network-appropriate defaults for Stellar RPC URLs if not explicitly provided
