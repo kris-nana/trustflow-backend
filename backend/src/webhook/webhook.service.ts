@@ -6,6 +6,7 @@ import * as http from 'http';
 import * as crypto from 'crypto';
 import * as dns from 'dns';
 import * as net from 'net';
+import { randomUUID } from 'crypto';
 import { withRetry, isRetryable } from './retry.helper';
 import { OutboxService } from '../outbox/outbox.service';
 import { forwardRef, Inject } from '@nestjs/common';
@@ -26,6 +27,12 @@ interface WebhookPayload {
   event: string;
   data: unknown;
   timestamp: string;
+  /**
+   * Non-sequential UUID generated per delivery (#1112). Keeps the internal
+   * primary key private so subscribers cannot infer platform message volume
+   * from the gap between consecutive IDs.
+   */
+  messageId: string;
   /** Payload schema version, so subscribers can detect and handle future shape changes. */
   schemaVersion: number;
   /** Stable key consumers use to collapse retries from the transactional outbox. */
@@ -321,6 +328,7 @@ export class WebhookService implements BeforeApplicationShutdown {
       event,
       data,
       timestamp: new Date().toISOString(),
+      messageId: randomUUID(),
       schemaVersion: CURRENT_WEBHOOK_SCHEMA_VERSION,
       dedupKey,
     };

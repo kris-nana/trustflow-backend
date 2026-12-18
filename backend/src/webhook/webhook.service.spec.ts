@@ -9,6 +9,7 @@ import {
   isPrivateIP,
   validateWebhookUrl,
 } from './webhook.service';
+import { OutboxService } from '../outbox/outbox.service';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -52,7 +53,10 @@ describe('WebhookService', () => {
     process.env.WEBHOOK_TIMEOUT_MS = '500';
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [WebhookService],
+      providers: [
+        WebhookService,
+        { provide: OutboxService, useValue: { sendWebhook: jest.fn() } },
+      ],
     }).compile();
 
     service = module.get<WebhookService>(WebhookService);
@@ -209,6 +213,48 @@ describe('WebhookService', () => {
       expect(new Date(received.timestamp).toISOString()).toBe(received.timestamp);
 
       await close();
+    });
+
+    it('includes a UUID messageId that is not a sequential integer (#1112)', async () => {
+      // Spy on the private send() so we can inspect the payload without real HTTP,
+      // and mock validateWebhookUrl so the SSRF guard does not block the test URL.
+      const sentPayloads: any[] = [];
+      const sendSpy = jest
+        .spyOn(service as any, 'send')
+        .mockImplementation((...args: unknown[]) => {
+          sentPayloads.push(args[1]);
+          return Promise.resolve();
+        });
+
+      // Bypass DNS-based SSRF validation for the test endpoint.
+      const validateSpy = jest
+        .spyOn(
+          await import('./webhook.service'),
+          'validateWebhookUrl',
+        )
+        .mockResolvedValue(undefined);
+
+      await service.register('hook', 'https://example.com/webhook');
+      await service.deliver('escrow.created', { id: 'esc-1' });
+      await service.deliver('escrow.created', { id: 'esc-2' });
+
+      expect(sentPayloads).toHaveLength(2);
+
+      const uuidPattern =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+      // Both payloads must carry a UUID v4 messageId.
+      expect(sentPayloads[0].messageId).toMatch(uuidPattern);
+      expect(sentPayloads[1].messageId).toMatch(uuidPattern);
+
+      // Each delivery gets a fresh, distinct ID — not a sequential counter.
+      expect(sentPayloads[0].messageId).not.toBe(sentPayloads[1].messageId);
+
+      // A UUID is never parseable as a plain integer.
+      expect(Number.isInteger(Number(sentPayloads[0].messageId))).toBe(false);
+
+      sendSpy.mockRestore();
+      validateSpy.mockRestore();
     });
 
     it('includes dedupKey in the payload when provided', async () => {
